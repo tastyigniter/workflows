@@ -16,7 +16,7 @@ jobs:
   auto-merge-release:
     name: Auto Merge Release PR & Create Release
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
+    if: github.actor != 'sampoyigi' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
 
     permissions:
       contents: write
