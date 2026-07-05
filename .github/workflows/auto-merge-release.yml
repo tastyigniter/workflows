@@ -8,6 +8,11 @@ on:
         required: false
         default: "main"
         type: string
+      pre-merge-workflow-file:
+        description: "Workflow file to dispatch before merge (skipped if not found)"
+        required: false
+        default: "pipeline.yml"
+        type: string
     secrets:
       ACCESS_TOKEN:
         required: true
@@ -21,8 +26,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      checks: read
-      statuses: read
+      actions: write
 
     steps:
       - name: Get PR information
@@ -79,10 +83,12 @@ jobs:
             const version = `v4.${match[1]}.${match[2]}`;
             console.log(`✅ PR #${prNumber} matches pattern. Version: ${version}`);
             
-            // Get PR details to extract head SHA
+            // Get PR details to extract head SHA and branch
             let prHeadSha;
+            let prHeadRef;
             if (context.eventName === 'pull_request') {
               prHeadSha = context.payload.pull_request.head.sha;
+              prHeadRef = context.payload.pull_request.head.ref;
             } else {
               const { data: pr } = await github.rest.pulls.get({
                 owner: context.repo.owner,
@@ -90,28 +96,114 @@ jobs:
                 pull_number: prNumber,
               });
               prHeadSha = pr.head.sha;
+              prHeadRef = pr.head.ref;
             }
             
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `matches_pattern=true\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_number=${prNumber}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_head_sha=${prHeadSha}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_head_ref=${prHeadRef}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_body<<EOF\n${prBody}\nEOF\n`);
 
-      - name: Check if all checks have passed
-        id: check_status
+      - name: Trigger pre-merge pipeline
+        id: trigger_pipeline
         if: steps.pr_info.outputs.matches_pattern == 'true'
-        uses: lewagon/wait-on-check-action@v1.3.4
+        uses: actions/github-script@v8
+        env:
+          WORKFLOW_FILE: ${{ inputs.pre-merge-workflow-file }}
+          PR_HEAD_REF: ${{ steps.pr_info.outputs.pr_head_ref }}
         with:
-          ref: ${{ steps.pr_info.outputs.pr_head_sha }}
-          check-regexp: '^php-tests'
-          repo-token: ${{ secrets.ACCESS_TOKEN }}
-          wait-interval: 120
-          allowed-conclusions: success
+          github-token: ${{ secrets.ACCESS_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const workflowFile = process.env.WORKFLOW_FILE;
+            const ref = process.env.PR_HEAD_REF;
+
+            try {
+              await github.rest.actions.getWorkflow({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: workflowFile,
+              });
+            } catch (error) {
+              if (error.status === 404) {
+                console.log(`⏭️ Workflow ${workflowFile} not found, skipping pre-merge pipeline.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, 'skipped=true\n');
+                return;
+              }
+              throw error;
+            }
+
+            console.log(`🚀 Dispatching ${workflowFile} on branch ${ref}...`);
+            const dispatchedAt = Date.now();
+
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: workflowFile,
+              ref,
+            });
+
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'skipped=false\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `dispatched_at=${dispatchedAt}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `workflow_file=${workflowFile}\n`);
+
+      - name: Wait for pre-merge pipeline
+        id: wait_pipeline
+        if: steps.pr_info.outputs.matches_pattern == 'true' && steps.trigger_pipeline.outputs.skipped != 'true'
+        uses: actions/github-script@v8
+        env:
+          WORKFLOW_FILE: ${{ steps.trigger_pipeline.outputs.workflow_file }}
+          PR_HEAD_REF: ${{ steps.pr_info.outputs.pr_head_ref }}
+          DISPATCHED_AT: ${{ steps.trigger_pipeline.outputs.dispatched_at }}
+        with:
+          github-token: ${{ secrets.ACCESS_TOKEN }}
+          script: |
+            const workflowFile = process.env.WORKFLOW_FILE;
+            const ref = process.env.PR_HEAD_REF;
+            const dispatchedAt = Number(process.env.DISPATCHED_AT);
+            const timeoutMs = 60 * 60 * 1000;
+            const pollMs = 30_000;
+
+            console.log(`⏳ Waiting for ${workflowFile} (workflow_dispatch on ${ref})...`);
+
+            while (Date.now() - dispatchedAt < timeoutMs) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: workflowFile,
+                branch: ref,
+                event: 'workflow_dispatch',
+                per_page: 5,
+              });
+
+              const run = data.workflow_runs.find(
+                (workflowRun) => new Date(workflowRun.created_at).getTime() >= dispatchedAt - 10_000
+              );
+
+              if (run) {
+                if (run.status === 'completed') {
+                  if (run.conclusion !== 'success') {
+                    core.setFailed(`Pre-merge pipeline failed (${run.conclusion}): ${run.html_url}`);
+                    return;
+                  }
+                  console.log(`✅ Pre-merge pipeline passed: ${run.html_url}`);
+                  return;
+                }
+                console.log(`⏳ Pipeline run in progress: ${run.html_url}`);
+              }
+
+              await new Promise((resolve) => setTimeout(resolve, pollMs));
+            }
+
+            core.setFailed('Timed out waiting for pre-merge pipeline to complete');
 
       - name: Verify PR mergeability
         id: verify_pr
-        if: steps.pr_info.outputs.matches_pattern == 'true' && steps.check_status.outcome == 'success'
+        if: >-
+          steps.pr_info.outputs.matches_pattern == 'true' &&
+          (steps.trigger_pipeline.outputs.skipped == 'true' || steps.wait_pipeline.outcome == 'success')
         uses: actions/github-script@v8
         with:
           github-token: ${{ secrets.ACCESS_TOKEN }}
@@ -150,11 +242,14 @@ jobs:
 
       - name: Merge PR
         id: merge_pr
-        if: steps.pr_info.outputs.matches_pattern == 'true' && steps.check_status.outcome == 'success' && steps.verify_pr.outputs.all_checks_passed == 'true'
+        if: >-
+          steps.pr_info.outputs.matches_pattern == 'true' &&
+          (steps.trigger_pipeline.outputs.skipped == 'true' || steps.wait_pipeline.outcome == 'success') &&
+          steps.verify_pr.outputs.all_checks_passed == 'true'
         uses: pascalgn/automerge-action@v0.16.3
         env:
           GITHUB_TOKEN: ${{ secrets.ACCESS_TOKEN }}
-          PULL_REQUEST: ${{ needs.pr_info.outputs.pr_number }}
+          PULL_REQUEST: ${{ steps.pr_info.outputs.pr_number }}
           MERGE_METHOD: merge
           MERGE_COMMIT_MESSAGE: pull-request-title-and-description
           MERGE_DELETE_BRANCH: false
@@ -164,6 +259,7 @@ jobs:
           MERGE_READY_STATE: "clean,has_hooks,unknown,unstable,blocked"
 
       - name: Create GitHub Release
+        id: create_release
         if: steps.merge_pr.outputs.mergeResult == 'merged'
         uses: actions/github-script@v8
         env:
@@ -171,6 +267,7 @@ jobs:
         with:
           github-token: ${{ secrets.ACCESS_TOKEN }}
           script: |
+            const fs = require('fs');
             const targetBranch = '${{ inputs.release-branch }}' || 'main';
             const version = '${{ steps.pr_info.outputs.version }}';
             const body = process.env.RELEASE_BODY || '';
@@ -196,7 +293,7 @@ jobs:
               });
               
               console.log(`⚠️ Release ${version} already exists: ${existingRelease.html_url}`);
-              console.log('Skipping release creation.');
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `release_url=${existingRelease.html_url}\n`);
               return;
             } catch (error) {
               if (error.status !== 404) {
@@ -218,4 +315,30 @@ jobs:
             });
             
             console.log(`✅ Created release: ${release.html_url}`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `release_url=${release.html_url}\n`);
+
+      - name: Verify GitHub Release
+        if: steps.merge_pr.outputs.mergeResult == 'merged'
+        uses: actions/github-script@v8
+        env:
+          VERSION: ${{ steps.pr_info.outputs.version }}
+        with:
+          github-token: ${{ secrets.ACCESS_TOKEN }}
+          script: |
+            const version = process.env.VERSION;
+
+            console.log(`🔍 Verifying release ${version} exists...`);
+
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag: version,
+            });
+
+            if (release.draft) {
+              core.setFailed(`Release ${version} exists but is still a draft`);
+              return;
+            }
+
+            console.log(`✅ Verified release exists: ${release.html_url}`);
 
