@@ -49,7 +49,7 @@ jobs:
 
 | Secret | Description | Required |
 |--------|-------------|----------|
-| `ACCESS_TOKEN` | GitHub token with permissions to merge PRs and create releases | Yes |
+| `ACCESS_TOKEN` | GitHub token with permissions to merge PRs and create releases. Workflow is skipped if unset. | No |
 
 ---
 

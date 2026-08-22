@@ -15,13 +15,13 @@ on:
         type: string
     secrets:
       ACCESS_TOKEN:
-        required: true
+        required: false
 
 jobs:
   auto-merge-release:
     name: Auto Merge Release PR & Create Release
     runs-on: ubuntu-latest
-    if: github.actor != 'sampoyigi' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
+    if: ${{ secrets.ACCESS_TOKEN != '' && (github.event.pull_request.user.login || github.actor) == 'sampoyigi' }}
 
     permissions:
       contents: write
