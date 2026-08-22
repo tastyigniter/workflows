@@ -18,10 +18,29 @@ on:
         required: false
 
 jobs:
+  check:
+    name: Check token and author
+    runs-on: ubuntu-latest
+    if: ${{ (github.event.pull_request.user.login || github.actor) == 'sampoyigi' }}
+    outputs:
+      has_token: ${{ steps.check.outputs.has_token }}
+    steps:
+      - id: check
+        env:
+          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+        run: |
+          if [ -n "$ACCESS_TOKEN" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ACCESS_TOKEN is not set; skipping workflow."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          fi
+
   auto-merge-release:
     name: Auto Merge Release PR & Create Release
+    needs: check
     runs-on: ubuntu-latest
-    if: ${{ secrets.ACCESS_TOKEN != '' && (github.event.pull_request.user.login || github.actor) == 'sampoyigi' }}
+    if: ${{ needs.check.outputs.has_token == 'true' }}
 
     permissions:
       contents: write
