@@ -14,7 +14,7 @@ A collection of reusable GitHub Actions workflows for TastyIgniter projects.
 
 ## Auto Merge Release
 
-Automatically merges release PRs matching the pattern `Release v4.x.x` and creates a GitHub release after all checks pass.
+Automatically merges release PRs matching the pattern `Release vx.x.x` and creates a GitHub release after all checks pass.
 
 ### Usage
 

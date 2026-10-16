@@ -75,7 +75,7 @@ jobs:
                 state: 'open',
               });
               
-              const pattern = /^Release v4\.(\d+)\.(\d+)$/;
+              const pattern = /^Release v(\d+)\.(\d+)\.(\d+)$/;
               const match = prs.find(pr => pattern.test(pr.title));
               
               if (!match) {
@@ -89,17 +89,17 @@ jobs:
               prBody = match.body || '';
             }
             
-            // Check if PR title matches pattern Release v4.x.x
-            const pattern = /^Release v4\.(\d+)\.(\d+)$/;
+            // Check if PR title matches pattern Release vx.x.x
+            const pattern = /^Release v(\d+)\.(\d+)\.(\d+)$/;
             const match = prTitle.match(pattern);
             
             if (!match) {
-              console.log(`❌ PR title "${prTitle}" does not match pattern "Release v4.x.x"`);
+              console.log(`❌ PR title "${prTitle}" does not match pattern "Release vx.x.x"`);
               fs.appendFileSync(process.env.GITHUB_OUTPUT, 'matches_pattern=false\n');
               return;
             }
             
-            const version = `v4.${match[1]}.${match[2]}`;
+            const version = `v${match[1]}.${match[2]}.${match[3]}`;
             console.log(`✅ PR #${prNumber} matches pattern. Version: ${version}`);
             
             // Get PR details to extract head SHA and branch
